@@ -1,0 +1,44 @@
+{
+  "QUEUE_URL": "https://sqs.us-east-2.amazonaws.com/146668382264/poly.fifo",
+  "group-id": "poly-group-1",
+
+  "station": "KLGA",
+  "start_time": "11:01",
+  "end_time": "23:00",
+  "start_day": "today",
+  "poll_interval": 120,
+  "Quantity": 200,
+  "Price": 0.999,
+
+
+  "items": [
+
+    {
+      "Name": "will-the-highest-temperature-in-new-york-city-be-between-58-59f-on-november-1",
+      "Value": 59,
+      "Direction": "No"
+
+    },
+
+    {
+      "Name": "will-the-highest-temperature-in-new-york-city-be-between-60-61f-on-november-1",
+      "Value": 61,
+      "Direction": "No"
+    },
+
+    {
+      "Name": "will-the-highest-temperature-in-new-york-city-be-between-62-63f-on-november-1",
+      "Value": 63,
+      "Direction": "No"
+    },
+
+    {
+      "Name": "will-the-highest-temperature-in-new-york-city-be-64f-or-higher-on-november-1",
+      "Value": 64,
+      "Direction": "Yes",
+      "Quantity": 100,
+      "Price": 0.90
+    }
+    
+  ]
+}

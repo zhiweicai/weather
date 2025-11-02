@@ -1,0 +1,27 @@
+{
+  "QUEUE_URL": "https://sqs.us-east-2.amazonaws.com/146668382264/poly.fifo",
+  "group-id": "poly-group-1",
+
+  "station": "KLGA",
+  "start_time": "08:00",
+  "end_time": "23:00",
+  "start_day": "today",
+  "poll_interval": 120,
+
+  "items": [
+    {
+      "Name": "will-the-highest-temperature-in-new-york-city-be-between-59-60f-on-october-31",
+      "Value": 60,
+      "Direction": "No",
+      "Quantity": 100,
+      "Price": 0.20
+    },
+    {
+      "Name": "will-the-highest-temperature-in-new-york-city-be-61f-or-higher-on-october-31",
+      "Value": 61,
+      "Direction": "Yes",
+      "Quantity": 100,
+      "Price": 0.25
+    }
+  ]
+}

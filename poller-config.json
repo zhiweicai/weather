@@ -1,0 +1,8 @@
+{
+  "output_queue_url": "https://sqs.us-east-2.amazonaws.com/146668382264/weather-klga",
+  "endpoint_url": "https://aviationweather.gov/api/data/metar",
+
+  "station": "KLGA",
+  "poll_interval": 120,
+  "hot_minute": 53
+}

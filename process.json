@@ -1,0 +1,9 @@
+{
+  "input_queue_url": "https://sqs.us-east-2.amazonaws.com/146668382264/weather-klga",
+  "output_queue_url": "https://sqs.us-east-2.amazonaws.com/146668382264/poly-order",
+
+  "Quantity": 100,
+  "Price": 0.999,
+
+  "event-slug": "highest-temperature-in-nyc-on-november-2"
+}
