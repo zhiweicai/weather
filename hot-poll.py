@@ -1,43 +1,3 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-
-"""
-weather_hot2_poller.py  —  Continuous METAR poller (Standard SQS) with HOT2 freshness strategy
-
-Config (poller_config.json):
-{
-  "output_queue_url": "https://sqs.us-east-2.amazonaws.com/146668382264/wx-obs",
-  "endpoint_url":     "https://aviationweather.gov/api/data/metar",
-
-  "station": "KLGA",
-  "poll_interval": 120,     // kept for compatibility; normal mode uses 5-min alignment
-  "hot_minute": 53          // start minute of HOT window (2 minutes long: :53:00–:54:59)
-}
-
-Output message schema (to Standard SQS):
-{
-  "station": "<string>",
-  "tempF": <int>,
-  "obsEpoch": <int>,       # seconds since epoch (UTC) for the observation
-  "sentNs": "<ns since epoch>"  # when *this poller* sent the message
-}
-
-Strategy changes vs prior version:
-- HOT window is 2 minutes: [hh:53:00, hh:54:59] local time (based on `hot_minute`).
-- During HOT:
-    * NO If-None-Match / ETag usage.
-    * Add nonce param on every request (_=<ns+jitter>).
-    * Use aggressive cache-busting headers (Cache-Control/Pragma) and Connection: close.
-    * Use a fresh requests.Session() (HTTP/1.1) for EACH attempt (no keep-alive reuse).
-    * Slightly vary representation on alternating attempts (Accept and Accept-Encoding: identity).
-    * Log response metadata on each attempt (status, Content-Type, Age, Date, ETag if present, Content-Length, X-Cache).
-    * 1 Hz cadence. Exit HOT immediately once we capture a strictly newer obsEpoch.
-- Outside HOT:
-    * No If-None-Match either (simple GET).
-    * Align sleep to next 5-minute boundary (:00, :05, …) so you always sample deterministic times.
-- Continuous service: no start/stop times; runs forever.
-"""
-
 import argparse
 import json
 import logging
@@ -139,6 +99,17 @@ def _next_5min_boundary(now: datetime) -> datetime:
     return candidate
 
 
+def _next_hot_start(now: datetime, hot_minute: int) -> datetime:
+    """
+    Next occurrence of the hot_minute in local time (second=0).
+    If we've already passed it this hour, roll to next hour.
+    """
+    candidate = now.replace(minute=hot_minute, second=0, microsecond=0)
+    if candidate <= now.replace(microsecond=0):
+        candidate += timedelta(hours=1)
+    return candidate
+
+
 def _seconds_until(target: datetime, now: datetime) -> int:
     # ceil to next second, min 1
     return max(1, int((target - now).total_seconds() + 0.999))
@@ -219,8 +190,6 @@ def ensure_queue_exists(sqs, queue_url: str, logger: logging.Logger) -> None:
     No attributes are set (defaults to Standard).
     """
     try:
-        # A cheap check: listQueueTags fails if queue doesn't exist / access denied;
-        # we can fallback to getQueueAttributes; if both fail with NonExistentQueue, create.
         sqs.get_queue_attributes(QueueUrl=queue_url, AttributeNames=["QueueArn"])
         return
     except ClientError as e:
@@ -233,7 +202,6 @@ def ensure_queue_exists(sqs, queue_url: str, logger: logging.Logger) -> None:
     region, qname = _parse_region_and_name_from_url(queue_url)
     logger.info(f"Queue not found; creating Standard queue name={qname} in region={region}")
     try:
-        # Create by name; get its URL to confirm
         resp = sqs.create_queue(QueueName=qname, Attributes={})
         created_url = resp.get("QueueUrl")
         if not created_url:
@@ -257,7 +225,7 @@ UA_BASE = "wx-hot2/1.0 (+contact@example.com)"
 def _make_hot_headers(alt: bool) -> Dict[str, str]:
     """
     Aggressive cache-busting headers (no ETag), varied representation.
-    alt=False/True toggles Accept & Accept-Encoding variants to avoid sticky variants.
+    alt=False/True toggles Accept variants to avoid sticky variants.
     """
     if not alt:
         accept = "application/json"
@@ -277,7 +245,6 @@ def _make_hot_headers(alt: bool) -> Dict[str, str]:
 
 
 def _make_normal_headers() -> Dict[str, str]:
-    # Simpler in normal mode; still JSON, no ETag.
     return {
         "User-Agent": f"{UA_BASE} normal",
         "Accept": "application/json",
@@ -295,19 +262,15 @@ def _http_get_once(
 ) -> Tuple[Optional[List[Dict[str, Any]]], Dict[str, Any]]:
     """
     Single GET. No If-None-Match/ETag handling.
-    - HOT: add nonce param on every request; aggressive headers; new Session().
-    - NORMAL: plain headers; new Session() as well (clean connection).
     Returns (list_or_None, debug_headers)
     """
     params = {"ids": station, "format": "json", "hours": "1"}
     if hot:
-        # Always add nonce in HOT to avoid edge caching
         nonce = f"{time.time_ns()}-{random.randint(1000, 9999)}"
         params["_"] = nonce
 
     headers = _make_hot_headers(alt_variant) if hot else _make_normal_headers()
 
-    # Fresh session (HTTP/1.1) per attempt
     with requests.Session() as s:
         r = s.get(endpoint_url, params=params, headers=headers, timeout=timeout_s)
         status = r.status_code
@@ -329,14 +292,11 @@ def _http_get_once(
             "len": clen,
         }
 
-        # Non-200: raise for caller to decide retries/sleeps
         if status != 200:
             if status == 204:
-                # No content yet; treat as no data gracefully
                 return None, dbg
             r.raise_for_status()
 
-        # Validate body -> JSON list or {"data":[...]}
         if not r.content:
             return None, dbg
         if "application/json" not in ctype and not (head_snippet.startswith("[") or head_snippet.startswith("{")):
@@ -362,10 +322,10 @@ def fetch_latest_noetag(
     logger: logging.Logger,
 ) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any]]:
     """
-    Perform one fetch (no ETag). In HOT, we vary Accept/headers each attempt and add nonce.
+    Perform one fetch (no ETag). In HOT, vary Accept/headers each attempt and add nonce.
     Returns (newest_record_or_None, dbg_headers)
     """
-    alt_variant = bool(attempt_idx % 2)  # flip Accept/Accept-Encoding across tries
+    alt_variant = bool(attempt_idx % 2)
     timeout_s = 10.0 if mode_hot else 20.0
 
     try:
@@ -441,10 +401,12 @@ def main():
                     logger.info(f"HOT no usable data; sleep 1s. dbg={dbg if dbg else {}}")
                     time.sleep(1)
                 else:
-                    # Align to next 5-min boundary
-                    target = _next_5min_boundary(now)
+                    # NORMAL: Align to earlier of next 5-min boundary OR next HOT start
+                    target_boundary = _next_5min_boundary(now)
+                    target_hotstart = _next_hot_start(now, cfg.hot_minute)
+                    target = min(target_boundary, target_hotstart)
                     sleep_s = _seconds_until(target, now)
-                    logger.info(f"No data; sleep {sleep_s}s. dbg={dbg if dbg else {}}")
+                    logger.info(f"No data; sleep {sleep_s}s.")
                     time.sleep(sleep_s)
                 continue
 
@@ -458,7 +420,9 @@ def main():
                     logger.info(f"HOT duplicate/old obs @ {obs_utc} tempF={tempF}; sleep 1s. dbg={dbg if dbg else {}}")
                     time.sleep(1)
                 else:
-                    target = _next_5min_boundary(now)
+                    target_boundary = _next_5min_boundary(now)
+                    target_hotstart = _next_hot_start(now, cfg.hot_minute)
+                    target = min(target_boundary, target_hotstart)
                     sleep_s = _seconds_until(target, now)
                     logger.info(f"Duplicate/old obs @ {obs_utc} tempF={tempF}; sleep {sleep_s}s.")
                     time.sleep(sleep_s)
@@ -487,13 +451,17 @@ def main():
             # Decide next sleep
             now = local_now()
             if mode_hot:
-                # Exit HOT immediately after first fresh obs → go to NORMAL cadence
-                target = _next_5min_boundary(now)
+                # TOP RULE: after fresh obs, immediately drop back to NORMAL cadence
+                target_boundary = _next_5min_boundary(now)
+                target_hotstart = _next_hot_start(now, cfg.hot_minute)
+                target = min(target_boundary, target_hotstart)
                 sleep_s = _seconds_until(target, now)
                 logger.info(f"HOT fresh obs captured; switching to NORMAL. Next sleep {sleep_s}s.")
                 time.sleep(sleep_s)
             else:
-                target = _next_5min_boundary(now)
+                target_boundary = _next_5min_boundary(now)
+                target_hotstart = _next_hot_start(now, cfg.hot_minute)
+                target = min(target_boundary, target_hotstart)
                 sleep_s = _seconds_until(target, now)
                 logger.info(f"Next sleep {sleep_s}s.")
                 time.sleep(sleep_s)
